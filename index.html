@@ -54,7 +54,7 @@
 <div id="loginModal" class="modal">
   <div class="modal-box">
     <h3>Авторизация владельца</h3>
-    <p style="font-size:13px; color:#666;">Введите ваш GitHub Token для управления товарами:</p>
+    <p style="font-size:13px; color:#666;">Введите ваш GitHub Token:</p>
     <input type="password" id="tokenInput" placeholder="ghp_xxxxxxxxxxxx">
     <button class="btn" style="width:100%;" onclick="saveToken()">Войти</button>
     <button class="btn-outline" style="width:100%; margin-top:8px;" onclick="closeLogin()">Отмена</button>
@@ -63,27 +63,30 @@
 
 <script>
   // === ВПИШИТЕ СВОИ ДАННЫЕ В ЭТИ ДВЕ СТРОКИ ===
-  const GITHUB_USER = 'vit-wood';
-  const GITHUB_REPO = 'Nugno';
+  const GITHUB_USER = 'vit-wood'.trim();
+  const GITHUB_REPO = 'Nugno'.trim();
   // ============================================
 
-  const API_BASE = ['https://api.', 'github.com', GITHUB_USER, '/', GITHUB_REPO, '/contents/products.json'].join('');
+  const HOST = 'api.' + 'github.com';
+  const API_BASE = 'https://' + HOST + '/repos/' + GITHUB_USER + '/' + GITHUB_REPO + '/contents/products.json';
   let products = [];
   let fileSha = null;
 
   function compressImage(file) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Не удалось прочитать файл фото'));
       reader.onload = (e) => {
         const img = new Image();
+        img.onerror = () => reject(new Error('Файл не является картинкой'));
         img.onload = () => {
           const canvas = document.createElement('canvas');
-          const maxW = 800;
+          const maxW = 700;
           const scale = img.width > maxW ? maxW / img.width : 1;
           canvas.width = img.width * scale;
           canvas.height = img.height * scale;
           canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-          resolve(canvas.toDataURL('image/jpeg', 0.8));
+          resolve(canvas.toDataURL('image/jpeg', 0.75));
         };
         img.src = e.target.result;
       };
@@ -101,7 +104,8 @@
       }
       const data = await res.json();
       fileSha = data.sha;
-      const decoded = decodeURIComponent(escape(atob(data.content)));
+      const cleanBase64 = data.content.replace(/\s/g, '');
+      const decoded = decodeURIComponent(escape(atob(cleanBase64)));
       products = JSON.parse(decoded);
     } catch (e) {
       products = [];
@@ -110,33 +114,44 @@
   }
 
   async function saveToGitHub(msg) {
-    const token = localStorage.getItem('gh_token');
+    const statusEl = document.getElementById('status');
+    const token = (localStorage.getItem('gh_token') || '').trim();
     if (!token) return alert('Вы не авторизованы!');
     
-    document.getElementById('status').innerText = 'Сохранение изменений... подождите пару секунд';
-    const content = btoa(unescape(encodeURIComponent(JSON.stringify(products, null, 2))));
-    
-    const body = { message: msg, content: content };
-    if (fileSha) body.sha = fileSha;
+    statusEl.style.color = '#2e7d32';
+    statusEl.innerText = 'Отправка данных на GitHub...';
 
-    const res = await fetch(API_BASE, {
-      method: 'PUT',
-      headers: {
-        'Authorization': 'token ' + token,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify(body)
-    });
+    try {
+      const content = btoa(unescape(encodeURIComponent(JSON.stringify(products, null, 2))));
+      const body = { message: msg, content: content };
+      if (fileSha) body.sha = fileSha;
 
-    if (res.ok) {
+      const res = await fetch(API_BASE, {
+        method: 'PUT',
+        headers: {
+          'Authorization': 'Bearer ' + token,
+          'Accept': 'application/vnd.github+json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      });
+
       const data = await res.json();
-      fileSha = data.content.sha;
-      document.getElementById('status').innerText = 'Успешно сохранено!';
-      setTimeout(() => document.getElementById('status').innerText = '', 3000);
-      renderCatalog();
-    } else {
-      document.getElementById('status').innerText = '';
-      alert('Ошибка сохранения! Проверьте правильность токена, логина и названия репозитория.');
+
+      if (res.ok) {
+        fileSha = data.content.sha;
+        statusEl.innerText = 'Успешно сохранено!';
+        setTimeout(() => statusEl.innerText = '', 3000);
+        renderCatalog();
+      } else {
+        statusEl.style.color = '#c62828';
+        statusEl.innerText = 'Ошибка (' + res.status + '): ' + (data.message || 'Неизвестная ошибка');
+        alert('GitHub отклонил сохранение:\n' + (data.message || res.status));
+      }
+    } catch (err) {
+      statusEl.style.color = '#c62828';
+      statusEl.innerText = 'Ошибка сети: ' + err.message;
+      alert('Произошла ошибка: ' + err.message);
     }
   }
 
@@ -183,15 +198,20 @@
 
     if (!title || !price || !file) return alert('Заполните название, цену и выберите фото!');
 
-    const base64Img = await compressImage(file);
-    products.unshift({ title, description, price, image: base64Img });
-    
-    document.getElementById('newTitle').value = '';
-    document.getElementById('newDesc').value = '';
-    document.getElementById('newPrice').value = '';
-    document.getElementById('newImg').value = '';
+    try {
+      document.getElementById('status').innerText = 'Сжатие фото...';
+      const base64Img = await compressImage(file);
+      products.unshift({ title, description, price, image: base64Img });
+      
+      document.getElementById('newTitle').value = '';
+      document.getElementById('newDesc').value = '';
+      document.getElementById('newPrice').value = '';
+      document.getElementById('newImg').value = '';
 
-    await saveToGitHub('Добавлен товар');
+      await saveToGitHub('Добавлен товар');
+    } catch (e) {
+      alert(e.message);
+    }
   }
 
   async function editPrice(idx) {
